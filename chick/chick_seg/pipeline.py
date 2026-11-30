@@ -3,7 +3,8 @@
 All numerical steps call the verbatim project code in `vendored.py` and
 `ilm_safety.py`; this file only validates inputs, wires those steps together
 exactly as the validated pipeline did, and maps results back to the input image
-frame. The ILM safety rule always runs and never moves a boundary.
+frame. The ILM safety rule always runs, never moves a boundary and never rejects
+a scan: RNFL is suppressed only in individual unreliable ILM columns.
 """
 
 from __future__ import annotations
@@ -221,15 +222,14 @@ def run(model: torch.nn.Module, gray: np.ndarray, cfg: dict[str, Any], device: t
 def apply_ilm_safety(normalized: np.ndarray, ilm_rows: np.ndarray, cfg: dict[str, Any]) -> dict[str, Any]:
     """Mandatory ILM reliability rule on the model's own normalised input (real rows only).
 
-    Labels each visible ILM column reliable or not; never changes a boundary. In a
-    failed scan RNFL is suppressed in every column; otherwise only in unreliable ones.
+    Labels each visible ILM column reliable or not; never changes a boundary.
+    RNFL is suppressed only in the unreliable columns, whatever the scan status.
     """
     s = cfg["ilm_safety"]
     thresholds = IlmSafetyThresholds(min_step=float(s["min_step"]), edge_rows=int(s["edge_rows"]),
-                                     warn_fraction=float(s["warn_fraction"]), fail_fraction=float(s["fail_fraction"]))
+                                     review_fraction=float(s["review_fraction"]))
     rel = ilm_reliability(normalized.astype(np.float32), ilm_rows.astype(np.float32), thresholds)
-    suppress = np.ones_like(rel["unreliable"]) if rel["status"] == "fail" else rel["unreliable"].copy()
-    rel["rnfl_suppressed"] = suppress
+    rel["rnfl_suppressed"] = rel["unreliable"].copy()
     rel["thresholds"] = thresholds.to_dict()
     return rel
 

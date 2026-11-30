@@ -26,7 +26,7 @@ Put mouse images in `input/mouse/` and chick images in `input/chick/`.
 - **Mouse:** an 8-bit greyscale or RGB retinal crop of exactly 300 rows × 1000 columns, vitreous at the top. Don't resize.
 - **Chick:** a single-page greyscale TIFF, 1000 pixels wide, vitreous at the top.
   - **Pre-cropped scans are preferred:** 240–320 rows containing the whole retina with some vitreous above it.
-  - Full-height frames need `--auto-crop`, which keeps 300 rows around the outer retina. **Steep or tilted retinas can leave this automatic crop**; such scans usually fail the safety check and need a reviewed crop.
+  - Full-height frames need `--auto-crop`, which keeps 300 rows around the outer retina. **Steep or tilted retinas can leave this automatic crop**; such scans are usually flagged for review, and a reviewed crop gives a better result.
 
 Images that fail a check are reported and skipped; the others are still processed.
 
@@ -54,15 +54,16 @@ Both overlays are 8-bit RGB TIFFs at the input size, with no legend or margin.
 
 ## Chick ILM safety check
 
-The chick model always checks each column's predicted ILM. A column is flagged when the image is not clearly brighter just below the ILM than just above it (the vitreous-to-retina step), or when the ILM touches the top of the image. The check never moves a boundary. It only decides where RNFL is filled.
+The chick model always produces an output. Columns with an unreliable ILM are excluded only from RNFL coloring and are recorded for expert review.
 
-| Status | Meaning | RNFL fill |
-|---|---|---|
-| `ok` | ≤ 2% of visible ILM columns flagged | everywhere except the flagged columns |
-| `warn` | > 2% flagged: review the scan | everywhere except the flagged columns |
-| `fail` | > 10% flagged | **none anywhere in the scan**. The scan needs a reviewed crop. |
+A column is flagged when the image is not clearly brighter just below the predicted ILM than just above it (the vitreous-to-retina step), or when the ILM touches the top of the image. Boundaries are never moved.
 
-The status, flagged columns, reasons and thresholds are recorded in `data/info.json` and `data/ilm_reliability.csv`.
+| Status | Meaning |
+|---|---|
+| `ok` | at most 2% of visible ILM columns flagged |
+| `review` | more than 2% flagged. A warning is shown; check the flagged columns before using RNFL. |
+
+The status, flagged columns, percentage, reasons and thresholds are recorded in `data/info.json` and `data/ilm_reliability.csv`.
 
 ## Accuracy
 

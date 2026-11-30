@@ -65,11 +65,10 @@ decoder:  # gap-aware segment-wise decoder
   minimum_gap_px: 1
   anchor_weight: 0.2
   anchor_delta: 2.0
-ilm_safety:  # always applied; boundaries are never moved
+ilm_safety:  # always applied; boundaries are never moved and scans are never rejected
   min_step: 0.041920041963458075  # 1st percentile of the normalised below-minus-above step at expert ILM columns
   edge_rows: 6                    # ILM within 6 rows of the top of the model input is unreliable
-  warn_fraction: 0.02             # scan warns when more than 2% of visible ILM columns are unreliable
-  fail_fraction: 0.10             # scan fails (no RNFL fill anywhere) above 10%
+  review_fraction: 0.02           # status "review" when more than 2% of visible ILM columns are unreliable
   step_bands_px: {above: [2, 6], below: [2, 6]}
 training:
   summary: "supervised on labeled scans only; 28 epochs (median validation-selected epoch in cross-validation)"

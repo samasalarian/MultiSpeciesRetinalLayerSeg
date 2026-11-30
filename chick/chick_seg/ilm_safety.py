@@ -2,7 +2,8 @@
 
 The rule never moves a boundary. It only labels each predicted ILM column as
 reliable or not, so that downstream rendering can leave RNFL unfilled where the
-top of the RNFL is not trustworthy, and so that a scan can be warned or failed.
+top of the RNFL is not trustworthy, and so that scans with many such columns are
+flagged for expert review.
 
 Per visible ILM column, on the model's own normalised input (robust 1-99.5th
 percentile scaling to [0, 1]; real image rows only, never padding):
@@ -14,8 +15,10 @@ percentile scaling to [0, 1]; real image rows only, never padding):
   ILM predicted inside the vitreous (or inside tissue) has no such step.
 
 Columns where the ILM is not visible are reported as ``hidden`` (RNFL is already
-unfilled there). Scan status: ``fail`` if the unreliable fraction of visible ILM
-columns exceeds ``fail_fraction``, ``warn`` above ``warn_fraction``, else ``ok``.
+unfilled there). Scan status: ``review`` if the unreliable fraction of visible ILM
+columns exceeds ``review_fraction`` (or no ILM column is visible), else ``ok``. The
+rule never rejects a scan: RNFL is suppressed only in the individual unreliable
+columns, and all outputs are always produced.
 """
 
 from __future__ import annotations
@@ -32,8 +35,7 @@ BELOW = (2, 6)  # rows below the ILM: y+2 .. y+6
 class IlmSafetyThresholds:
     min_step: float
     edge_rows: int = 6
-    warn_fraction: float = 0.02
-    fail_fraction: float = 0.10
+    review_fraction: float = 0.02
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -68,9 +70,7 @@ def ilm_reliability(normalized: np.ndarray, ilm_rows: np.ndarray, thresholds: Il
     unreliable = edge | no_step
     n_visible = int(visible.sum())
     fraction = float(unreliable.sum() / n_visible) if n_visible else 0.0
-    status = "fail" if fraction > thresholds.fail_fraction else "warn" if fraction > thresholds.warn_fraction else "ok"
-    if n_visible == 0:
-        status = "fail"
+    status = "review" if n_visible == 0 or fraction > thresholds.review_fraction else "ok"
     return {"reliable": visible & ~unreliable, "unreliable": unreliable, "reason": reason, "step": step,
             "visible_columns": n_visible, "unreliable_columns": int(unreliable.sum()),
             "unreliable_fraction": fraction, "status": status}

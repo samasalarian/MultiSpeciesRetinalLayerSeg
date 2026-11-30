@@ -25,7 +25,6 @@ EXTENSIONS = {
 }
 TIF_FILES = {"layers_overlay.tif", "boundaries_overlay.tif", "mask.tif"}
 DATA_FILES = {"boundaries.csv", "boundaries.npy", "visibility.npy", "ilm_reliability.csv", "info.json"}
-CHICK_SAFETY_FAIL = 3  # chick/predict.py: outputs written, ILM safety status "fail" (no RNFL fill)
 
 
 def command(args: argparse.Namespace, image: Path, tmp: Path) -> list[str]:
@@ -78,14 +77,13 @@ def main() -> int:
 
     print(f"{args.species}: {len(files)} image(s) from {in_dir.relative_to(ROOT)}/ -> {out_dir.relative_to(ROOT)}/")
     out_dir.mkdir(parents=True, exist_ok=True)
-    failed, safety_failed, warned = [], [], []
+    failed, review = [], []
     for image in files:
         with tempfile.TemporaryDirectory(dir=out_dir, prefix=".tmp_") as tmp_name:
             tmp = Path(tmp_name)
             proc = subprocess.run(command(args, image, tmp), cwd=ROOT, capture_output=True, text=True)
             produced = tmp / image.stem if args.species == "mouse" else tmp
-            is_safety_fail = args.species == "chick" and proc.returncode == CHICK_SAFETY_FAIL
-            if (proc.returncode != 0 and not is_safety_fail) or not produced.is_dir():
+            if proc.returncode != 0 or not produced.is_dir():
                 failed.append(image.name)
                 message = (proc.stderr or proc.stdout).strip().splitlines()
                 print(f"  FAILED {image.name}: {message[-1] if message else f'exit code {proc.returncode}'}")
@@ -103,18 +101,15 @@ def main() -> int:
             status = ""
             if args.species == "chick":
                 safety = json.loads((dest / "data" / "info.json").read_text())["ilm_safety"]
-                status = f"  [ILM safety {safety['status'].upper()}: {safety['flagged_percent_of_visible']}% of visible ILM columns flagged]"
-                if safety["status"] == "fail":
-                    safety_failed.append(image.name)
-                    status += "\n      FAILED SCAN: no RNFL fill anywhere. Provide a reviewed crop with the whole retina and run again."
-                elif safety["status"] == "warn":
-                    warned.append(image.name)
-                    status += "\n      WARNING: review this scan; RNFL is not filled in the flagged columns."
+                status = f"  [ILM {safety['status'].upper()}: {safety['flagged_ilm_columns']} of {safety['visible_ilm_columns']} visible ILM columns flagged ({safety['flagged_percent_of_visible']}%)]"
+                if safety["status"] == "review":
+                    review.append(image.name)
+                    status += ("\n      WARNING - REVIEW: RNFL is not coloured in the flagged columns; all other output is complete. "
+                               "See data/ilm_reliability.csv.")
             print(f"  {image.name} -> {dest.relative_to(ROOT)}/{status}")
-    ok = len(files) - len(failed) - len(safety_failed)
-    print(f"done: {ok} succeeded ({len(warned)} with warnings), {len(safety_failed)} failed the ILM safety check, "
-          f"{len(failed)} could not be processed" + (f" ({', '.join(failed)})" if failed else ""))
-    return 1 if failed or safety_failed else 0
+    print(f"done: {len(files) - len(failed)} processed" + (f", {len(review)} flagged for REVIEW ({', '.join(review)})" if review else "")
+          + (f", {len(failed)} could not be processed ({', '.join(failed)})" if failed else ""))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

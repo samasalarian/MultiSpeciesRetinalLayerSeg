@@ -46,6 +46,6 @@ A layer's region is the set of rows strictly below its upper boundary, down to a
 
 ## ILM safety rule and RNFL
 
-RNFL is the only layer bounded by the ILM, so it is the only layer the ILM safety rule affects. In columns where the ILM is flagged unreliable (`data/ilm_reliability.csv`), RNFL is not filled. In a scan whose safety status is `fail`, RNFL is not filled in any column. The predicted boundaries themselves are never moved.
+RNFL is the only layer bounded by the ILM, so it is the only layer the ILM safety rule affects. In columns where the ILM is flagged unreliable (`data/ilm_reliability.csv`), RNFL is not filled. Every other column, and every other layer, is filled as usual. The predicted boundaries themselves are never moved.
 
 The fills are blended over the image at the opacity set by `--layer-alpha` (default 0.5).

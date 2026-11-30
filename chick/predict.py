@@ -3,10 +3,10 @@
 
     python predict.py --input scan.tif --output-dir results/scan
 
-The ILM safety rule always runs. It never moves a boundary: it marks each ILM
-column reliable or not, leaves RNFL unfilled in unreliable columns, and gives the
-scan a status of ok, warn or fail (fail: no RNFL fill anywhere).
-Exit codes: 0 ok/warn, 3 safety fail (outputs written), 2 rejected input, 1 ordering check failed.
+The chick model always produces an output. The ILM safety rule never moves a
+boundary and never rejects a scan: columns with an unreliable ILM are excluded only
+from RNFL colouring and recorded for expert review (status ok or review).
+Exit codes: 0 output written, 2 unreadable or unsupported input file, 1 ordering check failed.
 See the repository root README.md and LAYERS.md.
 """
 
@@ -31,7 +31,6 @@ from chick_seg.render import boundaries_overlay, layers_overlay
 
 OUTPUTS = ("boundaries.csv", "boundaries.npy", "visibility.npy", "ilm_reliability.csv", "info.json",
            "layers_overlay.tif", "boundaries_overlay.tif")
-EXIT_SAFETY_FAIL = 3
 
 
 def write_boundaries_csv(path: Path, boundaries: list[str], rows: np.ndarray, vis: np.ndarray, visible: np.ndarray) -> None:
@@ -106,13 +105,12 @@ def main() -> int:
 
     reasons = {r: int((safety["reason"] == r).sum()) for r in ("reliable", "edge", "no_step", "hidden")}
     status = safety["status"]
-    messages = {
-        "ok": "ILM reliable; RNFL is not filled in the few flagged columns (see ilm_reliability.csv).",
-        "warn": "WARNING: more than {warn:.0%} of visible ILM columns are unreliable; RNFL is not filled there. Review this scan.",
-        "fail": "FAILED: more than {fail:.0%} of visible ILM columns are unreliable; no RNFL is filled anywhere in this scan. "
-                "Provide a reviewed crop with the whole retina, vitreous at the top, and run again.",
-    }
     th = safety["thresholds"]
+    messages = {
+        "ok": "ILM reliable in at least {pct:.0%} of visible columns; RNFL is not coloured in any flagged column (see ilm_reliability.csv).",
+        "review": "REVIEW: {flagged} of {visible} visible ILM columns ({share:.1f}%) are unreliable. RNFL is not coloured in those "
+                  "columns; all other output is complete. Check the flagged columns (ilm_reliability.csv) before using RNFL.",
+    }
     height = gray.shape[0]
     info = {
         "package_version": __version__,
@@ -134,7 +132,8 @@ def main() -> int:
         "ordering_check": order,
         "ilm_safety": {
             "status": status,
-            "message": messages[status].format(warn=th["warn_fraction"], fail=th["fail_fraction"]),
+            "message": messages[status].format(pct=1 - th["review_fraction"], flagged=safety["unreliable_columns"],
+                                                visible=safety["visible_columns"], share=100 * safety["unreliable_fraction"]),
             "visible_ilm_columns": safety["visible_columns"],
             "flagged_ilm_columns": safety["unreliable_columns"],
             "flagged_percent_of_visible": round(100 * safety["unreliable_fraction"], 2),
@@ -153,7 +152,7 @@ def main() -> int:
             "visibility.npy": f"float32 [{len(boundaries)}, {gray.shape[1]}] visibility probability",
             "boundaries.csv": "one line per column: <B>_row (blank if not visible), <B>_visibility, <B>_visible",
             "ilm_reliability.csv": "one line per column: ILM row, visible, reliable, reason, intensity step, RNFL filled",
-            "layers_overlay.tif": f"RGB uint8 {gray.shape[0]}x{gray.shape[1]}, layer fills (alpha {args.layer_alpha}); RNFL omitted where the ILM is flagged, everywhere if the scan failed",
+            "layers_overlay.tif": f"RGB uint8 {gray.shape[0]}x{gray.shape[1]}, layer fills (alpha {args.layer_alpha}); RNFL omitted only in columns where the ILM is flagged",
             "boundaries_overlay.tif": f"RGB uint8 {gray.shape[0]}x{gray.shape[1]}, 1-px boundary lines (all predicted boundaries, including flagged ILM columns)",
         },
         "runtime": {"device": str(device), "torch": torch.__version__, "python": platform.python_version()},
@@ -167,7 +166,7 @@ def main() -> int:
           f"visible ILM columns flagged) -> {args.output_dir}")
     if status != "ok":
         print(info["ilm_safety"]["message"])
-    return EXIT_SAFETY_FAIL if status == "fail" else 0
+    return 0
 
 
 if __name__ == "__main__":
