@@ -24,9 +24,7 @@ pip install -r requirements.txt
 Put mouse images in `input/mouse/` and chick images in `input/chick/`.
 
 - **Mouse:** an 8-bit greyscale or RGB retinal crop of exactly 300 rows × 1000 columns, vitreous at the top. Don't resize.
-- **Chick:** a single-page greyscale TIFF, 1000 pixels wide, vitreous at the top.
-  - **Pre-cropped scans are preferred:** 240–320 rows containing the whole retina with some vitreous above it.
-  - Full-height frames need `--auto-crop`, which keeps 300 rows around the outer retina. **Steep or tilted retinas can leave this automatic crop**; such scans are usually flagged for review, and a reviewed crop gives a better result.
+- **Chick:** a single-page greyscale TIFF, 1000 pixels wide, vitreous at the top. A crop of 240–320 rows is preferred; use `--auto-crop` for full-height frames.
 
 Images that fail a check are reported and skipped; the others are still processed.
 
