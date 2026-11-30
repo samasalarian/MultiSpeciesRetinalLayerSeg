@@ -1,8 +1,9 @@
-"""Input contract, preprocessing, inference and decoding for the chick models.
+"""Input contract, preprocessing, inference, decoding and the ILM safety rule for the chick U-Net.
 
-All numerical steps call the verbatim project code in `vendored.py`; this file
-only validates inputs, wires those steps together exactly as the validated
-pipeline did, and maps results back to the input image frame.
+All numerical steps call the verbatim project code in `vendored.py` and
+`ilm_safety.py`; this file only validates inputs, wires those steps together
+exactly as the validated pipeline did, and maps results back to the input image
+frame. The ILM safety rule always runs and never moves a boundary.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import numpy as np
 import torch
 import yaml
 
+from .ilm_safety import IlmSafetyThresholds, ilm_reliability
 from .vendored import (
     BoundaryVisibilityModel,
     PipelineConfig,
@@ -42,8 +44,8 @@ class _Patch:
     x1: int
 
 
-def load_config(model: str) -> dict[str, Any]:
-    path = PACKAGE_DIR / f"config_{model}.yaml"
+def load_config() -> dict[str, Any]:
+    path = PACKAGE_DIR / "config.yaml"
     if not path.is_file():
         raise FileNotFoundError(f"Missing model configuration: {path.name}")
     return yaml.safe_load(path.read_text())
@@ -203,13 +205,33 @@ def run(model: torch.nn.Module, gray: np.ndarray, cfg: dict[str, Any], device: t
     _, rendered, visible = decode(loc, vis, cfg)
     pad = prep["padding"]
     xs = slice(pad["left"], image.shape[1] - pad["right"] if pad["right"] else None)
-    rows = rendered[:, xs] - pad["top"] + prep["crop"]["y0"]
+    ys = slice(pad["top"], image.shape[0] - pad["bottom"] if pad["bottom"] else None)
+    model_rows = rendered[:, xs] - pad["top"]  # rows in the model-input frame (the crop)
+    safety = apply_ilm_safety(image[ys, xs], model_rows[0], cfg)
+    rows = model_rows + prep["crop"]["y0"]
     return {
         "rows": rows.astype(np.float32),  # NaN where the boundary is predicted not visible
         "visibility": vis[:, xs].astype(np.float32),
         "visible": visible[:, xs],
         "preprocessing": prep,
+        "safety": safety,
     }
+
+
+def apply_ilm_safety(normalized: np.ndarray, ilm_rows: np.ndarray, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Mandatory ILM reliability rule on the model's own normalised input (real rows only).
+
+    Labels each visible ILM column reliable or not; never changes a boundary. In a
+    failed scan RNFL is suppressed in every column; otherwise only in unreliable ones.
+    """
+    s = cfg["ilm_safety"]
+    thresholds = IlmSafetyThresholds(min_step=float(s["min_step"]), edge_rows=int(s["edge_rows"]),
+                                     warn_fraction=float(s["warn_fraction"]), fail_fraction=float(s["fail_fraction"]))
+    rel = ilm_reliability(normalized.astype(np.float32), ilm_rows.astype(np.float32), thresholds)
+    suppress = np.ones_like(rel["unreliable"]) if rel["status"] == "fail" else rel["unreliable"].copy()
+    rel["rnfl_suppressed"] = suppress
+    rel["thresholds"] = thresholds.to_dict()
+    return rel
 
 
 def ordering_report(rows: np.ndarray, visible: np.ndarray) -> dict[str, int | bool]:

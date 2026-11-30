@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Segment ten retinal boundaries in a chick OCT B-scan with the U-Net or MST model.
+"""Segment the ILM and ten retinal layer boundaries in a chick OCT B-scan (11-boundary U-Net).
 
-    python predict.py --model unet --input scan.tif --output-dir results/scan_unet
-    python predict.py --model mst  --input scan.tif --output-dir results/scan_mst
+    python predict.py --input scan.tif --output-dir results/scan
 
-See the repository root README.md for the input requirements and output definitions.
+The ILM safety rule always runs. It never moves a boundary: it marks each ILM
+column reliable or not, leaves RNFL unfilled in unreliable columns, and gives the
+scan a status of ok, warn or fail (fail: no RNFL fill anywhere).
+Exit codes: 0 ok/warn, 3 safety fail (outputs written), 2 rejected input, 1 ordering check failed.
+See the repository root README.md and LAYERS.md.
 """
 
 from __future__ import annotations
@@ -26,10 +29,12 @@ from chick_seg import __version__
 from chick_seg.pipeline import InputError, choose_device, load_config, load_model, ordering_report, read_and_validate, run
 from chick_seg.render import boundaries_overlay, layers_overlay
 
-OUTPUTS = ("boundaries.csv", "boundaries.npy", "visibility.npy", "info.json", "layers_overlay.tif", "boundaries_overlay.tif")
+OUTPUTS = ("boundaries.csv", "boundaries.npy", "visibility.npy", "ilm_reliability.csv", "info.json",
+           "layers_overlay.tif", "boundaries_overlay.tif")
+EXIT_SAFETY_FAIL = 3
 
 
-def write_csv(path: Path, boundaries: list[str], rows: np.ndarray, vis: np.ndarray, visible: np.ndarray) -> None:
+def write_boundaries_csv(path: Path, boundaries: list[str], rows: np.ndarray, vis: np.ndarray, visible: np.ndarray) -> None:
     with path.open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["column", *[f"{b}_{field}" for b in boundaries for field in ("row", "visibility", "visible")]])
@@ -40,9 +45,20 @@ def write_csv(path: Path, boundaries: list[str], rows: np.ndarray, vis: np.ndarr
             writer.writerow(line)
 
 
+def write_reliability_csv(path: Path, ilm_rows: np.ndarray, safety: dict) -> None:
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["column", "ILM_row", "ILM_visible", "ILM_reliable", "reason", "intensity_step", "RNFL_filled"])
+        for x in range(ilm_rows.shape[0]):
+            visible = bool(np.isfinite(ilm_rows[x]))
+            step = safety["step"][x]
+            writer.writerow([x, f"{ilm_rows[x]:.1f}" if visible else "", int(visible), int(bool(safety["reliable"][x])),
+                             safety["reason"][x], "" if not np.isfinite(step) else f"{step:.4f}",
+                             int(visible and not safety["rnfl_suppressed"][x])])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--model", choices=("unet", "mst"), required=True)
     ap.add_argument("--input", type=Path, required=True, help="single-page grayscale TIFF B-scan")
     ap.add_argument("--output-dir", type=Path, required=True)
     ap.add_argument("--auto-crop", action="store_true",
@@ -50,11 +66,15 @@ def main() -> int:
     ap.add_argument("--device", default="auto", help="auto (default), cpu, cuda or mps")
     ap.add_argument("--layer-alpha", type=float, default=0.5, help="layer fill opacity in layers_overlay.tif (0-1]")
     ap.add_argument("--overwrite", action="store_true", help="replace existing output files")
+    ap.add_argument("--model", help=argparse.SUPPRESS)  # retired option, kept only to give a clear message
     args = ap.parse_args()
+    if args.model is not None and args.model != "unet":
+        ap.error(f"--model {args.model} is no longer available: the chick release contains only the 11-boundary U-Net. "
+                 "Remove --model.")
     if not 0 < args.layer_alpha <= 1:
         ap.error("--layer-alpha must be in (0, 1]")
 
-    cfg = load_config(args.model)
+    cfg = load_config()
     existing = [name for name in OUTPUTS if (args.output_dir / name).exists()]
     if existing and not args.overwrite:
         print(f"error: {args.output_dir} already has {existing}; use --overwrite or another --output-dir", file=sys.stderr)
@@ -73,21 +93,30 @@ def main() -> int:
         print(f"error: {error}", file=sys.stderr)
         return 2
     boundaries = cfg["boundaries"]
-    rows, vis, visible = result["rows"], result["visibility"], result["visible"]
+    rows, vis, visible, safety = result["rows"], result["visibility"], result["visible"], result["safety"]
     order = ordering_report(rows, visible)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     np.save(args.output_dir / "boundaries.npy", rows)
     np.save(args.output_dir / "visibility.npy", vis)
-    write_csv(args.output_dir / "boundaries.csv", boundaries, rows, vis, visible)
-    colors = [cfg["boundary_colors"][b] for b in boundaries]
-    Image.fromarray(boundaries_overlay(gray, rows, visible, colors)).save(args.output_dir / "boundaries_overlay.tif")
-    Image.fromarray(layers_overlay(gray, rows, visible, cfg["layers"], boundaries, args.layer_alpha)).save(args.output_dir / "layers_overlay.tif")
+    write_boundaries_csv(args.output_dir / "boundaries.csv", boundaries, rows, vis, visible)
+    write_reliability_csv(args.output_dir / "ilm_reliability.csv", rows[0], safety)
+    Image.fromarray(boundaries_overlay(gray, rows)).save(args.output_dir / "boundaries_overlay.tif")
+    Image.fromarray(layers_overlay(gray, rows, args.layer_alpha, safety["rnfl_suppressed"])).save(args.output_dir / "layers_overlay.tif")
 
+    reasons = {r: int((safety["reason"] == r).sum()) for r in ("reliable", "edge", "no_step", "hidden")}
+    status = safety["status"]
+    messages = {
+        "ok": "ILM reliable; RNFL is not filled in the few flagged columns (see ilm_reliability.csv).",
+        "warn": "WARNING: more than {warn:.0%} of visible ILM columns are unreliable; RNFL is not filled there. Review this scan.",
+        "fail": "FAILED: more than {fail:.0%} of visible ILM columns are unreliable; no RNFL is filled anywhere in this scan. "
+                "Provide a reviewed crop with the whole retina, vitreous at the top, and run again.",
+    }
+    th = safety["thresholds"]
     height = gray.shape[0]
     info = {
         "package_version": __version__,
-        "model": args.model,
+        "model": cfg["model"],
         "model_description": cfg["description"],
         "checkpoint": cfg["checkpoint"],
         "checkpoint_sha256": digest,
@@ -97,27 +126,48 @@ def main() -> int:
                   "auto_crop": args.auto_crop},
         "preprocessing": result["preprocessing"],
         "boundaries": boundaries,
-        "boundary_definition": "row of the lower edge of each named layer (see LAYERS.md)",
+        "boundary_definition": "ILM = upper surface of the retina (top of RNFL); others = lower edge of each named layer (see LAYERS.md)",
         "coordinates": "row index in the input image, 0 = top row, increasing downward; one value per input column; NaN = not visible",
         "visibility_thresholds": cfg["visibility_thresholds"],
         "visible_columns": {b: int(visible[i].sum()) for i, b in enumerate(boundaries)},
         "visible_rows_outside_image": int(((rows[visible] < 0) | (rows[visible] > height - 1)).sum()),
         "ordering_check": order,
+        "ilm_safety": {
+            "status": status,
+            "message": messages[status].format(warn=th["warn_fraction"], fail=th["fail_fraction"]),
+            "visible_ilm_columns": safety["visible_columns"],
+            "flagged_ilm_columns": safety["unreliable_columns"],
+            "flagged_percent_of_visible": round(100 * safety["unreliable_fraction"], 2),
+            "column_reasons": reasons,
+            "reason_definitions": {
+                "edge": f"ILM within {th['edge_rows']} rows of the top of the model input (vitreous not observable; retina may be cut by the crop)",
+                "no_step": f"normalised intensity 2-6 px below the ILM minus 2-6 px above it is below {th['min_step']:.4f}",
+                "hidden": "ILM predicted not visible (no RNFL fill)",
+            },
+            "thresholds": th,
+            "rnfl_filled_columns": int(((~safety["rnfl_suppressed"]) & np.isfinite(rows[0]) & np.isfinite(rows[1])).sum()),
+            "boundaries_moved": False,
+        },
         "outputs": {
             "boundaries.npy": f"float32 [{len(boundaries)}, {gray.shape[1]}] boundary rows (NaN where not visible)",
             "visibility.npy": f"float32 [{len(boundaries)}, {gray.shape[1]}] visibility probability",
             "boundaries.csv": "one line per column: <B>_row (blank if not visible), <B>_visibility, <B>_visible",
-            "layers_overlay.tif": f"RGB uint8 {gray.shape[0]}x{gray.shape[1]}, layer fills (alpha {args.layer_alpha})",
-            "boundaries_overlay.tif": f"RGB uint8 {gray.shape[0]}x{gray.shape[1]}, 1-px boundary lines",
+            "ilm_reliability.csv": "one line per column: ILM row, visible, reliable, reason, intensity step, RNFL filled",
+            "layers_overlay.tif": f"RGB uint8 {gray.shape[0]}x{gray.shape[1]}, layer fills (alpha {args.layer_alpha}); RNFL omitted where the ILM is flagged, everywhere if the scan failed",
+            "boundaries_overlay.tif": f"RGB uint8 {gray.shape[0]}x{gray.shape[1]}, 1-px boundary lines (all predicted boundaries, including flagged ILM columns)",
         },
         "runtime": {"device": str(device), "torch": torch.__version__, "python": platform.python_version()},
-        "note": "Performance estimates are the cross-validation results in README.md; this output carries no accuracy.",
+        "note": "Performance estimates are the cross-validation results in the root README; this output carries no accuracy.",
     }
     (args.output_dir / "info.json").write_text(json.dumps(info, indent=2))
-    status = "ok" if order["passed"] else "ORDERING CHECK FAILED"
-    print(f"{args.model}: {args.input.name} -> {args.output_dir} ({status}; visible columns "
-          f"{min(info['visible_columns'].values())}-{max(info['visible_columns'].values())} of {gray.shape[1]})")
-    return 0 if order["passed"] else 1
+    if not order["passed"]:
+        print(f"{args.input.name}: ORDERING CHECK FAILED -> {args.output_dir}")
+        return 1
+    print(f"{args.input.name}: ILM safety {status.upper()} ({safety['unreliable_columns']}/{safety['visible_columns']} "
+          f"visible ILM columns flagged) -> {args.output_dir}")
+    if status != "ok":
+        print(info["ilm_safety"]["message"])
+    return EXIT_SAFETY_FAIL if status == "fail" else 0
 
 
 if __name__ == "__main__":

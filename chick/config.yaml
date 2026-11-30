@@ -1,8 +1,8 @@
-# Inference configuration for the UNET chick model. Read by predict.py; do not edit.
+# Inference configuration for the chick 11-boundary U-Net. Read by predict.py; do not edit.
 model: unet
-description: "Supervised U-Net (ResNet-18 encoder) with boundary-visibility head"
+description: "Supervised U-Net (ResNet-18 encoder) with boundary-visibility head; 11 boundaries (ILM + lower edges of 10 layers)"
 checkpoint: model_unet.pth
-checkpoint_sha256: 8376d34b9d1a3a37ee93266cec9fa7591d65b5f1205ffeb0e5e75ac8e80b7855
+checkpoint_sha256: ade298e95fe3bd72a950e19f867934774e0b39b1363568944a6dd11c6475e5ec
 checkpoint_key: model
 architecture:
   family: segmentation_models_pytorch.Unet
@@ -10,8 +10,9 @@ architecture:
   in_channels: 1
   location_head: one sigmoid heatmap per boundary
   visibility_head: one sigmoid visibility logit per boundary per column
-boundaries: [RNFL, GCL, IPL, INL, OPL, ONL, ELM, EZ, IZ, RPE]
+boundaries: [ILM, RNFL, GCL, IPL, INL, OPL, ONL, ELM, EZ, IZ, RPE]
 boundary_colors:
+  ILM: [255, 255, 255]
   RNFL: [255, 0, 0]
   GCL: [0, 255, 0]
   IPL: [0, 0, 255]
@@ -22,8 +23,8 @@ boundary_colors:
   EZ: [128, 255, 0]
   IZ: [128, 0, 255]
   RPE: [255, 0, 192]
-layers:  # region of each named layer = rows strictly below upper_boundary down to lower_boundary
-  - {name: RNFL, upper_boundary: null, lower_boundary: RNFL, color: [255, 0, 0]}
+layers:  # region of each layer = rows strictly below upper_boundary down to and including lower_boundary
+  - {name: RNFL, upper_boundary: ILM, lower_boundary: RNFL, color: [255, 0, 0]}
   - {name: GCL, upper_boundary: RNFL, lower_boundary: GCL, color: [0, 255, 0]}
   - {name: IPL, upper_boundary: GCL, lower_boundary: IPL, color: [0, 0, 255]}
   - {name: INL, upper_boundary: IPL, lower_boundary: INL, color: [255, 255, 0]}
@@ -55,17 +56,7 @@ inference:
   stride: 128
   location_activation: sigmoid
   patch_merge: mean of overlapping patches
-visibility_thresholds:
-  RNFL: 0.5
-  GCL: 0.5
-  IPL: 0.5
-  INL: 0.5
-  OPL: 0.5
-  ONL: 0.5
-  ELM: 0.5
-  EZ: 0.5
-  IZ: 0.5
-  RPE: 0.5
+visibility_thresholds: {ILM: 0.5, RNFL: 0.5, GCL: 0.5, IPL: 0.5, INL: 0.5, OPL: 0.5, ONL: 0.5, ELM: 0.5, EZ: 0.5, IZ: 0.5, RPE: 0.5}
 decoder:  # gap-aware segment-wise decoder
   top_k: 12
   continuity_weight: 0.35
@@ -74,8 +65,14 @@ decoder:  # gap-aware segment-wise decoder
   minimum_gap_px: 1
   anchor_weight: 0.2
   anchor_delta: 2.0
+ilm_safety:  # always applied; boundaries are never moved
+  min_step: 0.041920041963458075  # 1st percentile of the normalised below-minus-above step at expert ILM columns
+  edge_rows: 6                    # ILM within 6 rows of the top of the model input is unreliable
+  warn_fraction: 0.02             # scan warns when more than 2% of visible ILM columns are unreliable
+  fail_fraction: 0.10             # scan fails (no RNFL fill anywhere) above 10%
+  step_bands_px: {above: [2, 6], below: [2, 6]}
 training:
-  summary: "supervised on labeled scans only; 30 epochs (median validation-selected epoch in cross-validation)"
+  summary: "supervised on labeled scans only; 28 epochs (median validation-selected epoch in cross-validation)"
   seed: 42
   optimizer: AdamW, learning rate 1e-4 constant, weight decay 1e-4
   batch_size: 4
